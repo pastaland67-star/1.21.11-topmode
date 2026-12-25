@@ -5,10 +5,13 @@ on:
     branches: [main]
     paths:
       - "teamvisuals-fabric/**"
+      - "*.zip"
+      - ".github/workflows/build.yml"
   pull_request:
     branches: [main]
     paths:
       - "teamvisuals-fabric/**"
+      - "*.zip"
   workflow_dispatch:
 
 permissions:
@@ -17,12 +20,30 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: teamvisuals-fabric
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Unpack project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extracted
+          shopt -s nullglob
+          archives=( *.zip )
+          if (( ${#archives[@]} == 0 )); then
+            echo "No project ZIP found in repository root."
+            exit 1
+          fi
+          unzip -oq "${archives[0]}" -d extracted
+          PROJECT_DIR="$(dirname "$(find extracted -name build.gradle -o -name build.gradle.kts | head -n 1)")"
+          if [[ -z "$PROJECT_DIR" || "$PROJECT_DIR" == "extracted" ]]; then
+            echo "Could not locate build.gradle in the extracted ZIP."
+            find extracted -maxdepth 4 -type f | head -n 80
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found Gradle project at: $PROJECT_DIR"
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -35,13 +56,27 @@ jobs:
         with:
           gradle-version: "9.2.1"
 
+      - name: Replace P menu binding with Right Shift
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Key binding matches before replacement:"
+          grep -RInE 'GLFW_KEY_P|KEY_P' "$PROJECT_DIR/src" || true
+          find "$PROJECT_DIR/src" -type f -name '*.java' -print0 |
+            xargs -0 -r sed -i -E 's/GLFW_KEY_P/GLFW_KEY_RIGHT_SHIFT/g; s/KEY_P([,;)])/KEY_RIGHT_SHIFT\1/g'
+          echo "Key binding matches after replacement:"
+          grep -RInE 'GLFW_KEY_RIGHT_SHIFT|KEY_RIGHT_SHIFT' "$PROJECT_DIR/src" || true
+
       - name: Build mod
-        run: gradle --no-daemon clean build
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          gradle --no-daemon clean build
 
       - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
           name: teamvisuals-fabric-1.21.11
-          path: teamvisuals-fabric/build/libs/*.jar
+          path: extracted/**/build/libs/*.jar
           if-no-files-found: error
           retention-days: 14
